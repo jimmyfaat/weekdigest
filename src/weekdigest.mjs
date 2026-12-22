@@ -1,0 +1,272 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const VERSION = '0.1.0';
+
+export function git(repo, args, { allowFail = false } = {}) {
+  try {
+    return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    if (allowFail) return null;
+    const stderr = String((error && error.stderr) || (error && error.message) || '');
+    throw new Error(`git ${args.join(' ')} failed: ${stderr.trim().split('\n')[0]}`);
+  }
+}
+
+export const DEFAULT_CONFIG = {
+  released: null,
+  stages: [],
+  firstParent: false,
+  ignore: [],
+  lang: 'en',
+  scope: 'team',
+  noise: true,
+};
+
+export function loadConfig(repo, configPath) {
+  const file = configPath ? path.resolve(configPath) : path.join(repo, '.weekdigest.json');
+  let user = {};
+  if (fs.existsSync(file)) {
+    try { user = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { throw new Error(`Invalid config ${file}: ${error.message}`); }
+  }
+  return { ...DEFAULT_CONFIG, ...user };
+}
+
+export function tzParts(date, tz) {
+  const fmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const parts = Object.fromEntries(fmt.formatToParts(date).filter((x) => x.type !== 'literal').map((x) => [x.type, x.value]));
+  return { year: +parts.year, month: +parts.month, day: +parts.day, hour: +parts.hour, minute: +parts.minute, second: +parts.second };
+}
+
+function tzOffsetMs(date, tz) {
+  const p = tzParts(date, tz);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+export function tzDayStart(y, m, d, tz) {
+  const guess = new Date(Date.UTC(y, m - 1, d, 12));
+  const offset = tzOffsetMs(guess, tz);
+  return new Date(Date.UTC(y, m - 1, d) - offset);
+}
+
+export function addDays({ year, month, day }, days) {
+  const dt = new Date(Date.UTC(year, month - 1, day + days));
+  return { year: dt.getUTCFullYear(), month: dt.getUTCMonth() + 1, day: dt.getUTCDate() };
+}
+
+function isoDate(parts) {
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
+export function dateInTz(date, tz) {
+  return isoDate(tzParts(date, tz));
+}
+
+export function resolveRange(options, tz, now = new Date()) {
+  if (options.from || options.to) {
+    if (!options.from) throw new Error('--to requires --from');
+    const parse = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); if (!m) throw new Error('Dates must be YYYY-MM-DD'); return { year: +m[1], month: +m[2], day: +m[3] }; };
+    const fromParts = parse(options.from);
+    const toParts = parse(options.to || dateInTz(now, tz));
+    const from = tzDayStart(fromParts.year, fromParts.month, fromParts.day, tz);
+    const to = new Date(tzDayStart(toParts.year, toParts.month, toParts.day, tz).getTime() + 86400000 - 1);
+    return { from, to, label: `${isoDate(fromParts)} → ${isoDate(toParts)}` };
+  }
+  if (options.since) {
+    const m = /^(\d+)([dw])$/.exec(options.since);
+    if (!m) throw new Error('--since expects e.g. 7d or 2w');
+    const days = m[2] === 'w' ? Number(m[1]) * 7 : Number(m[1]);
+    const from = new Date(now.getTime() - days * 86400000);
+    return { from, to: now, label: `${dateInTz(from, tz)} → ${dateInTz(now, tz)}` };
+  }
+  const today = tzParts(now, tz);
+  const dow = new Date(Date.UTC(today.year, today.month - 1, today.day)).getUTCDay();
+  const thisMonday = addDays(today, -((dow + 6) % 7));
+  const lastMonday = addDays(thisMonday, -7);
+  const lastSunday = addDays(lastMonday, 6);
+  const from = tzDayStart(lastMonday.year, lastMonday.month, lastMonday.day, tz);
+  const to = new Date(tzDayStart(lastSunday.year, lastSunday.month, lastSunday.day, tz).getTime() + 86400000 - 1);
+  return { from, to, label: `${isoDate(lastMonday)} → ${isoDate(lastSunday)}` };
+}
+
+export function resolveRef(repo, name) {
+  for (const candidate of [name, `refs/heads/${name}`, `refs/remotes/origin/${name}`]) {
+    const out = git(repo, ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`], { allowFail: true });
+    if (out && out.trim()) return candidate;
+  }
+  return null;
+}
+
+const LOG_FORMAT = '%x1e%H%x00%an%x00%ae%x00%aI%x00%cI%x00%s%x00%b';
+
+export function logCommits(repo, args) {
+  const out = git(repo, ['log', `--format=${LOG_FORMAT}`, ...args], { allowFail: true });
+  if (!out) return [];
+  const commits = [];
+  for (const record of out.split('\x1e')) {
+    const trimmed = record.replace(/^\s+|\s+$/g, '');
+    if (!trimmed) continue;
+    const [hash, authorName, authorEmail, authorDate, commitDate, subject, ...body] = trimmed.split('\x00');
+    if (!hash || !subject) continue;
+    commits.push({ hash, authorName, authorEmail, authorDate, commitDate, subject, body: body.join('\x00').trim() });
+  }
+  return commits;
+}
+
+export function commitFiles(repo, hash) {
+  const out = git(repo, ['show', '--name-only', '--format=', '--first-parent', hash], { allowFail: true }) || '';
+  return out.split('\n').map((line) => line.trim()).filter(Boolean);
+}
+
+function cherryEquivalents(repo, upstream, head) {
+  const out = git(repo, ['cherry', upstream, head], { allowFail: true }) || '';
+  const equivalents = new Set();
+  for (const line of out.split('\n')) {
+    const [mark, sha] = line.trim().split(/\s+/);
+    if (mark === '-' && sha) equivalents.add(sha);
+  }
+  return equivalents;
+}
+
+function globToRegex(glob) {
+  let out = '^';
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === '*') {
+      if (glob[i + 1] === '*') { out += '.*'; i++; if (glob[i + 1] === '/') i++; }
+      else out += '[^/]*';
+    } else if (ch === '?') out += '[^/]';
+    else out += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(out + '$');
+}
+
+const NOISE_SUBJECTS = [
+  /^chore(\([^)]*\))?!?:\s*(release|version|bump)/i,
+  /^(release|version)\s+v?\d/i,
+  /^v?\d+\.\d+\.\d+(\s.*)?$/,
+  /^bump\s+.*\b(version|deps?|dependencies)\b/i,
+  /^(dependabot|renovate)\b/i,
+];
+const NOISE_AUTHORS = /\[bot\]|dependabot|renovate/i;
+
+export function isNoiseCommit(commit, config) {
+  if (config.noise === false) return false;
+  if (NOISE_AUTHORS.test(commit.authorEmail || '') || NOISE_AUTHORS.test(commit.authorName || '')) return true;
+  return NOISE_SUBJECTS.some((pattern) => pattern.test(commit.subject || ''));
+}
+
+const PATH_SKIP = new Set(['src', 'app', 'apps', 'lib', 'libs', 'packages', 'components', 'pages', 'public', 'server', 'client', 'www', 'scripts', 'tests', 'test', 'docs', 'internal', 'pkg', 'cmd', 'modules']);
+
+export function topicFor(commit, files) {
+  const conventional = /^[a-zA-Z]+\(([^)]+)\)!?:/.exec(commit.subject || '');
+  if (conventional) return conventional[1].toLowerCase();
+  for (const file of files) {
+    const parts = file.split('/');
+    if (parts.length < 2) continue;
+    const idx = PATH_SKIP.has(parts[0]) ? 1 : 0;
+    const candidate = parts[idx];
+    if (candidate && !PATH_SKIP.has(candidate) && !/\.\w+$/.test(candidate)) return candidate.toLowerCase();
+    if (parts.length >= 2 && idx === 0) return parts[0].toLowerCase();
+  }
+  const firstDir = files.map((f) => f.split('/')[0]).find(Boolean);
+  return firstDir ? firstDir.toLowerCase() : null;
+}
+
+export function collectDigest({ repo, config, range, lang, scope = config.scope || 'team' }) {
+  const releasedNames = Array.isArray(config.released) && config.released.length ? config.released : ['main', 'master'];
+  let releasedRef = null;
+  for (const name of releasedNames) { releasedRef = resolveRef(repo, name); if (releasedRef) break; }
+  if (!releasedRef) throw new Error(`Could not find a released branch (tried: ${releasedNames.join(', ')})`);
+
+  const sinceArgs = ['--since', range.from.toISOString(), '--until', range.to.toISOString()];
+  const shippedArgs = [...sinceArgs, config.firstParent ? '--first-parent' : '--no-merges', releasedRef];
+  let shipped = logCommits(repo, shippedArgs).map((commit) => ({ ...commit }));
+
+  const stageRefs = (config.stages || []).map((name) => ({ name, ref: resolveRef(repo, name) })).filter((stage) => stage.ref);
+  const seen = new Set(shipped.map((c) => c.hash));
+  const inProgress = [];
+  if (stageRefs.length) {
+    for (const stage of stageRefs) {
+      const equivalents = cherryEquivalents(repo, releasedRef, stage.ref);
+      let list = logCommits(repo, [...sinceArgs, '--no-merges', stage.ref, `^${releasedRef}`]);
+      list = list.filter((c) => !equivalents.has(c.hash) && !seen.has(c.hash));
+      for (const c of list) seen.add(c.hash);
+      inProgress.push({ stage: stage.name, commits: list });
+    }
+  } else {
+    let list = logCommits(repo, [...sinceArgs, '--no-merges', '--all', `^${releasedRef}`]);
+    list = list.filter((c) => !seen.has(c.hash));
+    inProgress.push({ stage: null, commits: list });
+  }
+
+  let meEmail = null;
+  if (scope === 'me') {
+    meEmail = (git(repo, ['config', 'user.email'], { allowFail: true }) || '').trim().toLowerCase();
+    if (!meEmail) throw new Error('--scope me needs git config user.email');
+  }
+  const ignorePatterns = (config.ignore || []).map(globToRegex);
+
+  const decorate = (commit) => {
+    const files = commitFiles(repo, commit.hash);
+    const topic = topicFor(commit, files);
+    const noise = isNoiseCommit(commit, config) || files.some((f) => ignorePatterns.some((re) => re.test(f)));
+    const outOfScope = scope === 'me' && (commit.authorEmail || '').toLowerCase() !== meEmail;
+    return { ...commit, files, topic, filtered: noise || outOfScope, filterReason: noise ? 'noise' : outOfScope ? 'other-author' : null };
+  };
+  const decoratedShipped = shipped.map(decorate);
+  const decoratedInProgress = inProgress.map((stage) => ({ stage: stage.stage, commits: stage.commits.map(decorate) }));
+
+  const activeShipped = decoratedShipped.filter((c) => !c.filtered);
+  const activeInProgress = decoratedInProgress.map((stage) => ({ stage: stage.stage, commits: stage.commits.filter((c) => !c.filtered) }));
+  const filteredCount = decoratedShipped.filter((c) => c.filtered).length + decoratedInProgress.reduce((sum, s) => sum + s.commits.filter((c) => c.filtered).length, 0);
+
+  return {
+    version: VERSION,
+    repo, lang, scope,
+    range: { from: range.from.toISOString(), to: range.to.toISOString(), label: range.label },
+    releasedRef,
+    shipped: activeShipped,
+    inProgress: activeInProgress,
+    filteredCount,
+  };
+}
+
+const LABELS = {
+  en: { title: 'Weekdigest', shipped: 'Shipped', inProgress: 'In progress', none: '(none)', by: 'By', filtered: 'filtered' },
+  zh: { title: 'Weekdigest 週報', shipped: '已推出', inProgress: '進行中', none: '（無）', by: '按作者', filtered: '已過濾' },
+};
+
+export function labelsFor(lang) { return lang && lang.toLowerCase().startsWith('zh') ? LABELS.zh : LABELS.en; }
+
+function bullet(c) { return `${c.topic ? `**${c.topic}**: ` : ''}${c.subject}`; }
+
+export function renderMarkdown(digest, { byAuthor = false } = {}) {
+  const t = labelsFor(digest.lang);
+  const lines = [`# ${t.title}｜${digest.range.label}`, ''];
+
+  const renderList = (commits) => {
+    if (!commits.length) return [`- ${t.none}`];
+    if (!byAuthor) return commits.map((c) => `- ${bullet(c)}`);
+    const groups = new Map();
+    for (const c of commits) {
+      const key = c.authorName || c.authorEmail || '?';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    }
+    const out = [];
+    for (const [name, list] of groups) {
+      out.push(`**${name}**`, ...list.map((c) => `- ${bullet(c)}`));
+    }
+    return out;
+  };
+
+  lines.push(`## ${t.shipped}`, ...renderList(digest.shipped), '');
+  lines.push(`## ${t.inProgress}`);
+  for (const stage of digest.inProgress) {
+    if (stage.stage) lines.push(`### ${stage.stage}`);
+    lines.push(...renderList(stage.commits), '');
+  }
+  return lines.join('\n').trimEnd() + '\n';
+}

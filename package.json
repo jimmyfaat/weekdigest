@@ -1,0 +1,12 @@
+{
+  "name": "weekdigest",
+  "version": "0.1.0",
+  "description": "Turn last week's git activity into a short, human-readable weekly digest.",
+  "type": "module",
+  "bin": { "weekdigest": "bin/weekdigest.mjs" },
+  "exports": "./src/weekdigest.mjs",
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test" },
+  "license": "MIT",
+  "files": ["bin", "src", "README.md", "docs"]
+}
