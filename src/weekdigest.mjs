@@ -157,21 +157,20 @@ export function isNoiseCommit(commit, config) {
   return NOISE_SUBJECTS.some((pattern) => pattern.test(commit.subject || ''));
 }
 
-const PATH_SKIP = new Set(['src', 'app', 'apps', 'lib', 'libs', 'packages', 'components', 'pages', 'public', 'server', 'client', 'www', 'scripts', 'tests', 'test', 'docs', 'internal', 'pkg', 'cmd', 'modules']);
+const PATH_SKIP = new Set(['src', 'app', 'apps', 'application', 'controllers', 'models', 'views', 'assets', 'static', 'locales', 'lib', 'libs', 'packages', 'components', 'pages', 'public', 'server', 'client', 'www', 'scripts', 'tests', 'test', 'docs', 'internal', 'pkg', 'cmd', 'modules']);
 
 export function topicFor(commit, files) {
   const conventional = /^[a-zA-Z]+\(([^)]+)\)!?:/.exec(commit.subject || '');
   if (conventional) return conventional[1].toLowerCase();
   for (const file of files) {
-    const parts = file.split('/');
-    if (parts.length < 2) continue;
-    const idx = PATH_SKIP.has(parts[0]) ? 1 : 0;
-    const candidate = parts[idx];
-    if (candidate && !PATH_SKIP.has(candidate) && !/\.\w+$/.test(candidate)) return candidate.toLowerCase();
-    if (parts.length >= 2 && idx === 0) return parts[0].toLowerCase();
+    const parts = file.split('/').filter(Boolean);
+    for (const part of parts.slice(0, -1)) {
+      const lower = part.toLowerCase();
+      if (PATH_SKIP.has(lower)) continue;
+      return lower;
+    }
   }
-  const firstDir = files.map((f) => f.split('/')[0]).find(Boolean);
-  return firstDir ? firstDir.toLowerCase() : null;
+  return null;
 }
 
 export function collectDigest({ repo, config, range, lang, scope = config.scope || 'team' }) {
