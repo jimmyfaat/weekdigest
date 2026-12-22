@@ -88,19 +88,51 @@ Cherry-picked commits are matched by patch-id (`git cherry`), so the same change
 
 ## Output
 
+Sample (`--lang en`, with `stages: ["pre", "dev"]` configured):
+
 ```markdown
 # Weekdigest｜2026-12-14 → 2026-12-20
 
 ## Shipped
 - **auth**: add login rate limiting
+- **auth**: rotate refresh tokens on password change
 - **ui**: fix button spacing in form builder
+- **billing**: show invoice status on account page
 
 ## In progress
 ### pre
 - **auth**: refresh-token rotation
+### dev
+- **ui**: new settings layout
+- **billing**: retry failed webhook deliveries
 ```
 
 `--lang zh` labels: `## 已推出`, `## 進行中`.
+
+With `--by-author`:
+
+```markdown
+## Shipped
+**Alice**
+- **auth**: add login rate limiting
+**Bob**
+- **ui**: fix button spacing in form builder
+```
+
+`--format json` (fields per commit: `hash`, `authorName`, `authorEmail`, `authorDate`, `commitDate`, `subject`, `body`, `files`, `topic`, `filtered`, `filterReason`):
+
+```json
+{
+  "version": "0.1.0",
+  "range": { "label": "2026-12-14 → 2026-12-20", "from": "…", "to": "…" },
+  "releasedRef": "main",
+  "shipped": [ { "hash": "…", "subject": "add login rate limiting", "topic": "auth", "files": ["src/auth/login.ts"] } ],
+  "inProgress": [ { "stage": "pre", "commits": [] } ],
+  "filteredCount": 2
+}
+```
+
+`--ai` replaces the plain bullets with model-written 1–2 sentence bullets (same sections, same language, no hashes).
 
 ## Spec / roadmap
 
@@ -174,12 +206,19 @@ cherry-pick 用 patch-id（`git cherry`）對，同一改動唔會計兩次。
 
 ## 已推出
 - **auth**: 加 login rate limiting
+- **auth**: password 改完即刻 rotate refresh token
 - **ui**: 修正 form builder 按鈕間距
+- **billing**: 帳戶頁顯示 invoice 狀態
 
 ## 進行中
 ### pre
 - **auth**: refresh-token rotation
+### dev
+- **ui**: 新版設定頁 layout
+- **billing**: retry 失敗嘅 webhook
 ```
+
+英文版係 `## Shipped` / `## In progress`；`--by-author` 會加作者名分組；`--format json` 出 raw facts。
 
 ### 規格
 
