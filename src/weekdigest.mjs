@@ -173,6 +173,13 @@ export function topicFor(commit, files) {
   return null;
 }
 
+export function mergeInnerSubjects(repo, hash) {
+  const parents = (git(repo, ['rev-list', '--parents', '-n', '1', hash], { allowFail: true }) || '').trim().split(/\s+/).slice(1);
+  if (parents.length < 2) return [];
+  const out = git(repo, ['log', '--no-merges', '--format=%s', '-n', '5', `${hash}^1..${hash}^2`], { allowFail: true }) || '';
+  return out.split('\n').map((line) => line.trim()).filter(Boolean);
+}
+
 export function collectDigest({ repo, config, range, lang, scope = config.scope || 'team' }) {
   const releasedNames = Array.isArray(config.released) && config.released.length ? config.released : ['main', 'master'];
   let releasedRef = null;
@@ -210,9 +217,19 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
   const decorate = (commit) => {
     const files = commitFiles(repo, commit.hash);
     const topic = topicFor(commit, files);
-    const noise = isNoiseCommit(commit, config) || files.some((f) => ignorePatterns.some((re) => re.test(f)));
+    let noise = isNoiseCommit(commit, config) || files.some((f) => ignorePatterns.some((re) => re.test(f)));
+    let displaySubject;
+    let innerSubjects;
+    if (/^Merge /.test(commit.subject || '')) {
+      if (/^Merge (remote-tracking )?branch ['"]?(origin\/)?(master|main)['"]?/i.test(commit.subject)) noise = true;
+      else {
+        innerSubjects = mergeInnerSubjects(repo, commit.hash);
+        if (innerSubjects.length) displaySubject = innerSubjects.slice(0, 3).join('; ') + (innerSubjects.length > 3 ? '…' : '');
+        else noise = true;
+      }
+    }
     const outOfScope = scope === 'me' && (commit.authorEmail || '').toLowerCase() !== meEmail;
-    return { ...commit, files, topic, filtered: noise || outOfScope, filterReason: noise ? 'noise' : outOfScope ? 'other-author' : null };
+    return { ...commit, files, topic, ...(displaySubject ? { displaySubject } : {}), ...(innerSubjects ? { innerSubjects } : {}), filtered: noise || outOfScope, filterReason: noise ? 'noise' : outOfScope ? 'other-author' : null };
   };
   const decoratedShipped = shipped.map(decorate);
   const decoratedInProgress = inProgress.map((stage) => ({ stage: stage.stage, commits: stage.commits.map(decorate) }));
@@ -239,7 +256,7 @@ const LABELS = {
 
 export function labelsFor(lang) { return lang && lang.toLowerCase().startsWith('zh') ? LABELS.zh : LABELS.en; }
 
-function bullet(c) { return `${c.topic ? `**${c.topic}**: ` : ''}${c.subject}`; }
+function bullet(c) { return `${c.topic ? `**${c.topic}**: ` : ''}${c.displaySubject || c.subject}`; }
 
 export function renderMarkdown(digest, { byAuthor = false } = {}) {
   const t = labelsFor(digest.lang);
