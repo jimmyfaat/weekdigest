@@ -162,18 +162,73 @@ export function isNoiseCommit(commit, config) {
 
 const PATH_SKIP = new Set(['src', 'app', 'apps', 'application', 'controllers', 'models', 'views', 'assets', 'static', 'locales', 'lib', 'libs', 'packages', 'components', 'pages', 'public', 'server', 'client', 'www', 'scripts', 'tests', 'test', 'docs', 'internal', 'pkg', 'cmd', 'modules']);
 
-export function topicFor(commit, files) {
+// Candidate topics in preference order: conventional-commit scope first,
+// then the non-boilerplate path segments of the first file that has a directory.
+export function topicCandidates(commit, files) {
+  const out = [];
   const conventional = /^[a-zA-Z]+\(([^)]+)\)!?:/.exec(commit.subject || '');
-  if (conventional) return conventional[1].toLowerCase();
+  if (conventional) out.push(conventional[1].toLowerCase());
   for (const file of files) {
-    const parts = file.split('/').filter(Boolean);
-    for (const part of parts.slice(0, -1)) {
+    const parts = file.split('/').filter(Boolean).slice(0, -1);
+    let added = false;
+    for (const part of parts) {
       const lower = part.toLowerCase();
       if (PATH_SKIP.has(lower)) continue;
-      return lower;
+      if (!out.includes(lower)) out.push(lower);
+      added = true;
     }
+    if (added) break;
   }
-  return null;
+  return out;
+}
+
+export function topicFor(commit, files) {
+  return topicCandidates(commit, files)[0] || null;
+}
+
+// When one topic swallows most of the commits (e.g. every file lives under one
+// module folder), it tells the reader nothing. Walk deeper into the path for
+// all commits; if even that stays dominated, drop topics entirely.
+export const TOPIC_DOMINANT_SHARE = 0.5;
+export const TOPIC_MIN_COMMITS = 5;
+
+export function assignTopics(commits) {
+  const withCandidates = commits.filter((c) => Array.isArray(c.topicCandidates) && c.topicCandidates.length);
+  let depth = 0;
+  let drop = false;
+  if (withCandidates.length >= TOPIC_MIN_COMMITS) {
+    const tally = (d) => {
+      const counts = new Map();
+      for (const c of withCandidates) {
+        const topic = c.topicCandidates[d];
+        if (topic) counts.set(topic, (counts.get(topic) || 0) + 1);
+      }
+      return counts;
+    };
+    const topShare = (counts) => {
+      let count = 0;
+      for (const value of counts.values()) if (value > count) count = value;
+      return withCandidates.length ? count / withCandidates.length : 0;
+    };
+    let share = topShare(tally(0));
+    while (share > TOPIC_DOMINANT_SHARE) {
+      const nextCounts = tally(depth + 1);
+      if (!nextCounts.size) break;
+      const nextShare = topShare(nextCounts);
+      if (nextShare >= share) break;
+      depth++;
+      share = nextShare;
+    }
+    drop = share > TOPIC_DOMINANT_SHARE;
+  } else {
+    drop = false;
+  }
+  for (const c of commits) {
+    if (!Array.isArray(c.topicCandidates)) continue;
+    c.topic = drop ? null : (c.topicCandidates[depth] || null);
+    delete c.topicCandidates;
+  }
+  return commits;
 }
 
 export function mergeInnerSubjects(repo, hash) {
@@ -210,12 +265,19 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
   const seen = new Set(shipped.map((c) => c.hash));
   const inProgress = [];
   if (stageRefs.length) {
+    // A stage may receive cherry-picks from the stage above it, so match
+    // patch-ids against released and every higher stage, not just released.
+    const checkpoints = [releasedRef];
     for (const stage of stageRefs) {
-      const equivalents = cherryEquivalents(repo, releasedRef, stage.ref);
+      const equivalents = new Set();
+      for (const checkpoint of checkpoints) {
+        for (const sha of cherryEquivalents(repo, checkpoint, stage.ref)) equivalents.add(sha);
+      }
       let list = readLog([...sinceArgs, '--no-merges', stage.ref, `^${releasedRef}`]);
       list = list.filter((c) => !equivalents.has(c.hash) && !seen.has(c.hash));
       for (const c of list) seen.add(c.hash);
       inProgress.push({ stage: stage.name, commits: list });
+      checkpoints.push(stage.ref);
     }
   } else {
     let list = readLog([...sinceArgs, '--no-merges', '--all', `^${releasedRef}`]);
@@ -234,7 +296,8 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
 
   const decorate = (commit) => {
     const files = commitFiles(repo, commit.hash);
-    const topic = topicFor(commit, files);
+    const candidates = topicCandidates(commit, files);
+    const topic = candidates[0] || null;
     let noise = isNoiseCommit(commit, config) || files.some((f) => ignorePatterns.some((re) => re.test(f)));
     let displaySubject;
     let innerSubjects;
@@ -247,13 +310,17 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
       }
     }
     const outOfScope = scope === 'me' && !meEmails.has((commit.authorEmail || '').toLowerCase());
-    return { ...commit, files, topic, ...(displaySubject ? { displaySubject } : {}), ...(innerSubjects ? { innerSubjects } : {}), filtered: noise || outOfScope, filterReason: noise ? 'noise' : outOfScope ? 'other-author' : null };
+    return { ...commit, files, topic, topicCandidates: candidates, ...(displaySubject ? { displaySubject } : {}), ...(innerSubjects ? { innerSubjects } : {}), filtered: noise || outOfScope, filterReason: noise ? 'noise' : outOfScope ? 'other-author' : null };
   };
   const decoratedShipped = shipped.map(decorate);
   const decoratedInProgress = inProgress.map((stage) => ({ stage: stage.stage, commits: stage.commits.map(decorate) }));
 
   const activeShipped = decoratedShipped.filter((c) => !c.filtered);
   const activeInProgress = decoratedInProgress.map((stage) => ({ stage: stage.stage, commits: stage.commits.filter((c) => !c.filtered) }));
+  assignTopics([...activeShipped, ...activeInProgress.flatMap((stage) => stage.commits)]);
+  for (const commit of [...decoratedShipped, ...decoratedInProgress.flatMap((stage) => stage.commits)]) {
+    if (Array.isArray(commit.topicCandidates)) { commit.topic = null; delete commit.topicCandidates; }
+  }
   const filteredCount = decoratedShipped.filter((c) => c.filtered).length + decoratedInProgress.reduce((sum, s) => sum + s.commits.filter((c) => c.filtered).length, 0);
 
   return {

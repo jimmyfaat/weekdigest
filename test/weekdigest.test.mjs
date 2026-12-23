@@ -201,3 +201,39 @@ test('sections and labels are customisable; contributors behaves like team', asy
   assert.equal(digest.scope, 'contributors');
   assert.ok(git);
 });
+
+test('topics step deeper when one module folder swallows everything, and drop when nothing distinguishes', () => {
+  const files = [
+    'src/app/coreModule/analyticsModule/a.ts',
+    'src/app/coreModule/analyticsModule/b.ts',
+    'src/app/coreModule/formbuilder/c.ts',
+    'src/app/coreModule/users/d.ts',
+    'src/app/coreModule/booking/e.ts',
+    'src/app/coreModule/shop/f.ts',
+  ];
+  const { dir, commit } = makeRepo();
+  files.forEach((file, i) => commit(file, `x${i}`, `update ${i}`, '2026-12-15T10:00:00+08:00'));
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const digest = collectDigest({ repo: dir, config: { ...loadConfig(dir), released: ['main'] }, range, lang: 'en' });
+  assert.deepEqual(new Set(digest.shipped.map((c) => c.topic)), new Set(['analyticsmodule', 'formbuilder', 'users', 'booking', 'shop']));
+
+  const flat = makeRepo();
+  for (let i = 0; i < 5; i++) flat.commit(`application/controllers/amf/2.8/file${i}.php`, `p${i}`, `update ${i}`, '2026-12-15T10:00:00+08:00');
+  const flatDigest = collectDigest({ repo: flat.dir, config: { ...loadConfig(flat.dir), released: ['main'] }, range, lang: 'en' });
+  assert.ok(flatDigest.shipped.every((c) => c.topic === null));
+});
+
+test('cherry-picks are deduped across stages, not only against released', () => {
+  const { dir, git, commit } = makeRepo();
+  commit('base.txt', 'base', 'feat: base', '2026-12-14T10:00:00+08:00');
+  git(['checkout', '-q', '-b', 'dev']);
+  commit('feature.txt', 'f', 'feat(auth): login', '2026-12-15T10:00:00+08:00');
+  const devSha = git(['rev-parse', 'HEAD']).trim();
+  git(['checkout', '-q', 'main']);
+  git(['checkout', '-q', '-b', 'pre']);
+  git(['cherry-pick', devSha], { GIT_COMMITTER_DATE: '2026-12-16T10:00:00+08:00', GIT_AUTHOR_DATE: '2026-12-15T10:00:00+08:00' });
+  git(['checkout', '-q', 'main']);
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const digest = collectDigest({ repo: dir, config: { ...loadConfig(dir), released: ['main'], stages: ['pre', 'dev'] }, range, lang: 'en' });
+  assert.deepEqual(digest.inProgress.map((s) => [s.stage, s.commits.map((c) => c.subject)]), [['pre', ['feat(auth): login']], ['dev', []]]);
+});
