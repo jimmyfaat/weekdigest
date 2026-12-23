@@ -183,3 +183,21 @@ test('errors: not a git repo, and --scope me without an email', async () => {
   }), /user\.email/);
   assert.throws(() => resolveRange({ since: 'nope' }, 'UTC'), /--since/);
 });
+
+test('sections and labels are customisable; contributors behaves like team', async () => {
+  const { dir, commit, git } = makeRepo();
+  commit('src/a.ts', 'a', 'feat(a): x', '2026-12-15T10:00:00+08:00');
+  fs.writeFileSync(path.join(dir, '.weekdigest.json'), JSON.stringify({ labels: { title: '週報', shipped: '完成' }, sections: ['shipped'] }));
+  const md = await captureMain(['--repo', dir, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'Asia/Hong_Kong']);
+  assert.match(md, /^# 週報｜/);
+  assert.match(md, /## 完成/);
+  assert.ok(!/In progress/.test(md));
+  const md2 = await captureMain(['--repo', dir, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'Asia/Hong_Kong', '--section', 'inProgress']);
+  assert.match(md2, /## In progress/);
+  assert.ok(!/## Shipped/.test(md2));
+  await assert.rejects(() => main(['--repo', dir, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'Asia/Hong_Kong', '--section', 'bogus']), /Unknown section/);
+  const digest = collectDigest({ repo: dir, config: loadConfig(dir), range: resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong'), lang: 'en', scope: 'contributors' });
+  assert.equal(digest.shipped.length, 1);
+  assert.equal(digest.scope, 'contributors');
+  assert.ok(git);
+});

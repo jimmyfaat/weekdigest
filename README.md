@@ -35,12 +35,15 @@ node bin/weekdigest.mjs --week --format json
 --since <N>d | <N>w        From N days/weeks ago until now
 --from YYYY-MM-DD [--to YYYY-MM-DD]
 --tz <IANA zone>           Time zone for dates (default: system time zone)
---scope me|team            me = only your commits (git user.email, or --author/config authors);
-                           team = everyone (default)
+--scope me|team|contributors
+                           me = only your commits (git user.email, or --author/config authors);
+                           team = everyone (default); contributors = same as team, no author labels
 --author <email>           Email to count as you with --scope me (repeatable)
 --by-author                Group bullets by author
 --date-field commit|author Filter by committer date (default) or author date
 --lang zh|en               Output language (default: en or config.lang)
+--section <name>           Section to include, in order: shipped, inProgress
+                           (repeatable; default both)
 --format md|json           Output format (default: md)
 --ai                       Rewrite with an OpenAI-compatible endpoint
 --model <name>             Model for --ai
@@ -88,7 +91,9 @@ The model only sees the collected facts (subjects, topics, file paths, authors) 
   "noise": true,
   "authors": ["me@work.com", "me@personal.com"],
   "dateField": "commit",
-  "repos": []
+  "repos": [],
+  "sections": ["shipped", "inProgress"],
+  "labels": { "title": "Weekdigest", "shipped": "Shipped", "inProgress": "In progress" }
 }
 ```
 
@@ -100,6 +105,8 @@ The model only sees the collected facts (subjects, topics, file paths, authors) 
 - `authors` — emails that count as you with `--scope me`. Empty = `git config user.email`. Use this when you commit under more than one address (work / personal / GitHub noreply).
 - `dateField` — `commit` (default) filters by committer date, the way `git log --since` works. `author` filters by author date instead — useful when commits were rebased or cherry-picked into the week and you care when the work was written.
 - `repos` — repos to combine (relative to this config file). See [Multiple repos](#multiple-repos).
+- `sections` — which sections to print and in what order: `shipped`, `inProgress` (default both).
+- `labels` — override any heading text: `title`, `shipped`, `inProgress`, `none`. Handy for a company report title (e.g. `"title": "週報"`).
 
 Cherry-picked commits are matched by patch-id (`git cherry`), so the same change doesn't show up twice.
 
@@ -195,7 +202,11 @@ node bin/weekdigest.mjs --week --format json
 
 ### 選項
 
-見上面英文部分（--week / --since / --from --to / --tz / --scope / --author / --by-author / --date-field / --lang / --format / --ai / --repo / --config）。時間預設跟系統時區；`--tz Asia/Hong_Kong` 可指定。
+見上面英文部分（--week / --since / --from --to / --tz / --scope / --author / --by-author / --date-field / --lang / --section / --format / --ai / --repo / --config）。時間預設跟系統時區；`--tz Asia/Hong_Kong` 可指定。
+
+### 自訂 section / 標題
+
+`--section shipped` / `--section inProgress`（可重複、有次序），或 config `"sections": ["shipped"]`。標題文字用 config `"labels"` 改：`title`、`shipped`、`inProgress`、`none`（例如 `{"title": "週報", "shipped": "完成"}`）。
 
 ### 多個 repo
 
@@ -218,7 +229,9 @@ node bin/weekdigest.mjs --week --format json
   "noise": true,
   "authors": ["me@work.com", "me@personal.com"],
   "dateField": "commit",
-  "repos": []
+  "repos": [],
+  "sections": ["shipped", "inProgress"],
+  "labels": { "title": "Weekdigest", "shipped": "Shipped", "inProgress": "In progress" }
 }
 ```
 
@@ -229,6 +242,7 @@ node bin/weekdigest.mjs --week --format json
 - `authors` — `--scope me` 當你係邊個 email（留空就用 `git config user.email`）；多過一個 email 就列晒出嚟。
 - `dateField` — `commit`（default，跟 `git log --since` 用 committer date）；`author` 用 author date 計——適合 rebase／cherry-pick 過嘅 commit。
 - `repos` — 要合併嘅 repo（相對 config 檔）。
+- `sections` — 出邊幾個 section、次序（default `["shipped","inProgress"]`）。`labels` — 改標題文字（`title`、`shipped`、`inProgress`、`none`）。
 
 cherry-pick 用 patch-id（`git cherry`）對，同一改動唔會計兩次。
 

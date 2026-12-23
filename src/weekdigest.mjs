@@ -272,7 +272,24 @@ const LABELS = {
   zh: { title: 'Weekdigest 週報', shipped: '已推出', inProgress: '進行中', none: '（無）', by: '按作者', filtered: '已過濾' },
 };
 
-export function labelsFor(lang) { return lang && lang.toLowerCase().startsWith('zh') ? LABELS.zh : LABELS.en; }
+export const SECTION_NAMES = ['shipped', 'inProgress'];
+
+export function labelsFor(lang, overrides = {}) {
+  const base = { ...(lang && lang.toLowerCase().startsWith('zh') ? LABELS.zh : LABELS.en) };
+  for (const key of Object.keys(base)) {
+    const value = overrides ? overrides[key] : undefined;
+    if (typeof value === 'string' && value.trim()) base[key] = value;
+  }
+  return base;
+}
+
+export function normalizeSections(sections) {
+  if (!Array.isArray(sections) || sections.length === 0) return [...SECTION_NAMES];
+  for (const name of sections) {
+    if (!SECTION_NAMES.includes(name)) throw new Error(`Unknown section: ${name} (expected shipped or inProgress)`);
+  }
+  return sections;
+}
 
 function bullet(c) { return `${c.topic ? `**${c.topic}**: ` : ''}${c.displaySubject || c.subject}`; }
 
@@ -292,15 +309,20 @@ function renderCommitList(commits, t, byAuthor) {
   return out;
 }
 
-export function renderMarkdown(digest, { byAuthor = false } = {}) {
-  const t = labelsFor(digest.lang);
+export function renderMarkdown(digest, { byAuthor = false, sections, labels } = {}) {
+  const t = labelsFor(digest.lang, labels);
+  const wanted = normalizeSections(sections);
   const lines = [`# ${t.title}｜${digest.range.label}`, ''];
 
-  lines.push(`## ${t.shipped}`, ...renderCommitList(digest.shipped, t, byAuthor), '');
-  lines.push(`## ${t.inProgress}`);
-  for (const stage of digest.inProgress) {
-    if (stage.stage) lines.push(`### ${stage.stage}`);
-    lines.push(...renderCommitList(stage.commits, t, byAuthor), '');
+  if (wanted.includes('shipped')) {
+    lines.push(`## ${t.shipped}`, ...renderCommitList(digest.shipped, t, byAuthor), '');
+  }
+  if (wanted.includes('inProgress')) {
+    lines.push(`## ${t.inProgress}`);
+    for (const stage of digest.inProgress) {
+      if (stage.stage) lines.push(`### ${stage.stage}`);
+      lines.push(...renderCommitList(stage.commits, t, byAuthor), '');
+    }
   }
   return lines.join('\n').trimEnd() + '\n';
 }
@@ -336,19 +358,24 @@ export function collectMultiDigest({ repos, range, lang, scope, authors }) {
   };
 }
 
-export function renderMarkdownMulti(digests, { byAuthor = false } = {}) {
+export function renderMarkdownMulti(digests, { byAuthor = false, sections, labels } = {}) {
   const first = digests[0];
-  const t = labelsFor(first.lang);
+  const t = labelsFor(first.lang, labels);
+  const wanted = normalizeSections(sections);
   const lines = [`# ${t.title}｜${first.range.label}`, ''];
-  lines.push(`## ${t.shipped}`);
-  for (const digest of digests) {
-    lines.push(`### ${digest.name}`, ...renderCommitList(digest.shipped, t, byAuthor), '');
+  if (wanted.includes('shipped')) {
+    lines.push(`## ${t.shipped}`);
+    for (const digest of digests) {
+      lines.push(`### ${digest.name}`, ...renderCommitList(digest.shipped, t, byAuthor), '');
+    }
   }
-  lines.push(`## ${t.inProgress}`);
-  for (const digest of digests) {
-    for (const stage of digest.inProgress) {
-      lines.push(`### ${digest.name}${stage.stage ? ` · ${stage.stage}` : ''}`);
-      lines.push(...renderCommitList(stage.commits, t, byAuthor), '');
+  if (wanted.includes('inProgress')) {
+    lines.push(`## ${t.inProgress}`);
+    for (const digest of digests) {
+      for (const stage of digest.inProgress) {
+        lines.push(`### ${digest.name}${stage.stage ? ` · ${stage.stage}` : ''}`);
+        lines.push(...renderCommitList(stage.commits, t, byAuthor), '');
+      }
     }
   }
   return lines.join('\n').trimEnd() + '\n';

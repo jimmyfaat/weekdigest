@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { VERSION, loadConfig, resolveRange, collectDigest, collectMultiDigest, renderMarkdown, renderMarkdownMulti, labelsFor, git } from './weekdigest.mjs';
 
-const VALUE_OPTIONS = new Set(['repo', 'config', 'since', 'from', 'to', 'tz', 'lang', 'scope', 'format', 'model', 'base-url', 'date-field', 'author']);
-const REPEATABLE_OPTIONS = { repo: 'repos', author: 'authors' };
+const VALUE_OPTIONS = new Set(['repo', 'config', 'since', 'from', 'to', 'tz', 'lang', 'scope', 'format', 'model', 'base-url', 'date-field', 'author', 'section']);
+const REPEATABLE_OPTIONS = { repo: 'repos', author: 'authors', section: 'sections' };
 
 export function parseArgs(argv) {
   const opts = { format: 'md' };
@@ -40,14 +40,16 @@ Range:
   --tz <IANA time zone> Time zone for dates (default: system time zone)
 
 Scope:
-  --scope me|team       me = only your commits (git config user.email, or --author/config authors);
-                        team = everyone (default)
+  --scope me|team|contributors
+                        me = only your commits (git config user.email, or --author/config authors);
+                        team = everyone (default); contributors = same as team (no author labels)
   --author <email>      Email to count as you with --scope me (repeatable)
   --by-author           Group bullets by author
   --date-field <field>  commit = filter by committer date (default); author = by author date
 
 Output:
   --lang zh|en          Output language (default: en, or config.lang)
+  --section <name>      Section to include, in order: shipped, inProgress (repeatable; default both)
   --format md|json      Output format (default: md)
   --ai                  Rewrite bullets with an OpenAI-compatible endpoint
                         (env: WEEGDIGEST_BASE_URL, WEEGDIGEST_API_KEY, WEEGDIGEST_MODEL)
@@ -131,9 +133,11 @@ export async function main(argv) {
   }
   if (opts.format !== 'md') throw new Error(`Invalid --format: ${opts.format}`);
 
+  const sections = opts.sections || first.sections;
+  const labels = first.labels;
   let output = multiple
-    ? renderMarkdownMulti(digest.repos, { byAuthor: opts.byAuthor === true })
-    : renderMarkdown(digest, { byAuthor: opts.byAuthor === true });
+    ? renderMarkdownMulti(digest.repos, { byAuthor: opts.byAuthor === true, sections, labels })
+    : renderMarkdown(digest, { byAuthor: opts.byAuthor === true, sections, labels });
   if (opts.ai) {
     try { output = await aiRewrite(digest, opts); }
     catch (error) { console.error(`weekdigest: --ai fallback: ${error.message}`); }
