@@ -80,3 +80,106 @@ test('CLI prints a markdown digest and JSON output', async () => {
   assert.equal(json.shipped.length, 1);
   assert.equal(json.shipped[0].subject, 'feat(ui): add page');
 });
+
+async function captureMain(argv) {
+  const logs = [];
+  const original = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk) => { logs.push(String(chunk)); return true; };
+  try { await main(argv); } finally { process.stdout.write = original; }
+  return logs.join('');
+}
+
+test('--scope me matches any configured author email', () => {
+  const { dir, git, commit } = makeRepo();
+  commit('src/a.ts', 'a', 'feat: my work', '2026-12-15T10:00:00+08:00');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'b');
+  git(['add', 'b.txt']);
+  git(['commit', '-q', '-m', 'fix: someone else'], {
+    GIT_AUTHOR_DATE: '2026-12-16T10:00:00+08:00', GIT_COMMITTER_DATE: '2026-12-16T10:00:00+08:00',
+    GIT_AUTHOR_EMAIL: 'other@example.com', GIT_COMMITTER_EMAIL: 'other@example.com',
+  });
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const config = { ...loadConfig(dir), released: ['main'] };
+  const digest = collectDigest({ repo: dir, config, range, lang: 'en', scope: 'me', authors: ['tester@example.com', 'work@example.com'] });
+  assert.deepEqual(digest.shipped.map((c) => c.subject), ['feat: my work']);
+  assert.equal(digest.filteredCount, 1);
+});
+
+test('dateField author filters by author date instead of committer date', () => {
+  const { dir, git } = makeRepo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
+  git(['add', 'a.txt']);
+  git(['commit', '-q', '-m', 'feat: written earlier'], { GIT_AUTHOR_DATE: '2026-12-10T10:00:00+08:00', GIT_COMMITTER_DATE: '2026-12-15T10:00:00+08:00' });
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const base = { ...loadConfig(dir), released: ['main'] };
+  const byCommit = collectDigest({ repo: dir, config: base, range, lang: 'en' });
+  assert.deepEqual(byCommit.shipped.map((c) => c.subject), ['feat: written earlier']);
+  const byAuthor = collectDigest({ repo: dir, config: { ...base, dateField: 'author' }, range, lang: 'en' });
+  assert.deepEqual(byAuthor.shipped, []);
+});
+
+test('cherry-picked commits are not counted twice (patch-id)', () => {
+  const { dir, git, commit } = makeRepo();
+  commit('base.txt', 'base', 'feat: base', '2026-12-14T10:00:00+08:00');
+  git(['checkout', '-q', '-b', 'dev']);
+  commit('feature.txt', 'f', 'feat(auth): login', '2026-12-15T10:00:00+08:00');
+  const devSha = git(['rev-parse', 'HEAD']).trim();
+  git(['checkout', '-q', 'main']);
+  git(['cherry-pick', devSha], { GIT_COMMITTER_DATE: '2026-12-16T10:00:00+08:00', GIT_AUTHOR_DATE: '2026-12-15T10:00:00+08:00' });
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const digest = collectDigest({ repo: dir, config: { ...loadConfig(dir), released: ['main'], stages: ['dev'] }, range, lang: 'en' });
+  assert.ok(digest.shipped.some((c) => c.subject === 'feat(auth): login'));
+  assert.deepEqual(digest.inProgress[0].commits, []);
+});
+
+test('noise filter drops version bumps and bots', () => {
+  const { dir, git, commit } = makeRepo();
+  commit('src/x.ts', 'x', 'feat(x): real work', '2026-12-15T10:00:00+08:00');
+  commit('package.json', '1', 'chore: release v2.0.0', '2026-12-16T10:00:00+08:00');
+  fs.writeFileSync(path.join(dir, 'y.txt'), 'y');
+  git(['add', 'y.txt']);
+  git(['commit', '-q', '-m', 'chore: bump dependencies'], {
+    GIT_AUTHOR_DATE: '2026-12-17T10:00:00+08:00', GIT_COMMITTER_DATE: '2026-12-17T10:00:00+08:00',
+    GIT_AUTHOR_NAME: 'dependabot[bot]', GIT_AUTHOR_EMAIL: 'dependabot[bot]@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'dependabot[bot]', GIT_COMMITTER_EMAIL: 'dependabot[bot]@users.noreply.github.com',
+  });
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const digest = collectDigest({ repo: dir, config: { ...loadConfig(dir), released: ['main'] }, range, lang: 'en' });
+  assert.deepEqual(digest.shipped.map((c) => c.subject), ['feat(x): real work']);
+  assert.equal(digest.filteredCount, 2);
+});
+
+test('multiple repos can be combined from --repo or config repos', async () => {
+  const a = makeRepo();
+  const b = makeRepo();
+  a.commit('src/a.ts', 'a', 'feat(a): work in a', '2026-12-15T10:00:00+08:00');
+  b.commit('src/b.ts', 'b', 'feat(b): work in b', '2026-12-16T10:00:00+08:00');
+  const md = await captureMain(['--repo', a.dir, '--repo', b.dir, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'Asia/Hong_Kong']);
+  assert.match(md, new RegExp(`### ${path.basename(a.dir)}`));
+  assert.match(md, new RegExp(`### ${path.basename(b.dir)}`));
+  assert.match(md, /feat\(a\): work in a/);
+  assert.match(md, /feat\(b\): work in b/);
+  const json = JSON.parse(await captureMain(['--repo', a.dir, '--repo', b.dir, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'Asia/Hong_Kong', '--format', 'json']));
+  assert.equal(json.repos.length, 2);
+  assert.equal(new Set(json.shipped.map((c) => c.repo)).size, 2);
+
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'weekdigest-cfg-'));
+  const cfgFile = path.join(cfgDir, '.weekdigest.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ repos: [a.dir, b.dir] }));
+  const md2 = await captureMain(['--config', cfgFile, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'Asia/Hong_Kong']);
+  assert.match(md2, /feat\(a\): work in a/);
+  assert.match(md2, /feat\(b\): work in b/);
+});
+
+test('errors: not a git repo, and --scope me without an email', async () => {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'weekdigest-empty-'));
+  await assert.rejects(() => main(['--repo', empty, '--from', '2026-12-14', '--to', '2026-12-20', '--tz', 'UTC']), /Not a git repository/);
+  const { dir, git, commit } = makeRepo();
+  commit('a.txt', 'a', 'feat: x', '2026-12-15T10:00:00+08:00');
+  git(['config', 'user.email', '']);
+  assert.throws(() => collectDigest({
+    repo: dir, config: { ...loadConfig(dir), released: ['main'] },
+    range: resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong'), lang: 'en', scope: 'me',
+  }), /user\.email/);
+  assert.throws(() => resolveRange({ since: 'nope' }, 'UTC'), /--since/);
+});

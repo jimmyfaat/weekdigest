@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 export function git(repo, args, { allowFail = false } = {}) {
   try {
@@ -22,6 +22,9 @@ export const DEFAULT_CONFIG = {
   lang: 'en',
   scope: 'team',
   noise: true,
+  authors: [],
+  dateField: 'commit',
+  repos: [],
 };
 
 export function loadConfig(repo, configPath) {
@@ -180,15 +183,28 @@ export function mergeInnerSubjects(repo, hash) {
   return out.split('\n').map((line) => line.trim()).filter(Boolean);
 }
 
-export function collectDigest({ repo, config, range, lang, scope = config.scope || 'team' }) {
+export function collectDigest({ repo, config, range, lang, scope = config.scope || 'team', authors }) {
   const releasedNames = Array.isArray(config.released) && config.released.length ? config.released : ['main', 'master'];
   let releasedRef = null;
   for (const name of releasedNames) { releasedRef = resolveRef(repo, name); if (releasedRef) break; }
   if (!releasedRef) throw new Error(`Could not find a released branch (tried: ${releasedNames.join(', ')})`);
 
-  const sinceArgs = ['--since', range.from.toISOString(), '--until', range.to.toISOString()];
+  const dateField = config.dateField === 'author' ? 'author' : 'commit';
+  if (config.dateField !== undefined && !['commit', 'author'].includes(config.dateField)) {
+    throw new Error(`Invalid dateField: ${config.dateField} (expected commit or author)`);
+  }
+  const inRange = (iso) => {
+    const time = Date.parse(iso);
+    return time >= range.from.getTime() && time <= range.to.getTime();
+  };
+  // git log --since/--until filter on the committer date; author mode filters in JS instead.
+  const readLog = (args) => {
+    const list = logCommits(repo, args);
+    return dateField === 'author' ? list.filter((c) => inRange(c.authorDate)) : list;
+  };
+  const sinceArgs = dateField === 'author' ? [] : ['--since', range.from.toISOString(), '--until', range.to.toISOString()];
   const shippedArgs = [...sinceArgs, config.firstParent ? '--first-parent' : '--no-merges', releasedRef];
-  let shipped = logCommits(repo, shippedArgs).map((commit) => ({ ...commit }));
+  let shipped = readLog(shippedArgs).map((commit) => ({ ...commit }));
 
   const stageRefs = (config.stages || []).map((name) => ({ name, ref: resolveRef(repo, name) })).filter((stage) => stage.ref);
   const seen = new Set(shipped.map((c) => c.hash));
@@ -196,21 +212,23 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
   if (stageRefs.length) {
     for (const stage of stageRefs) {
       const equivalents = cherryEquivalents(repo, releasedRef, stage.ref);
-      let list = logCommits(repo, [...sinceArgs, '--no-merges', stage.ref, `^${releasedRef}`]);
+      let list = readLog([...sinceArgs, '--no-merges', stage.ref, `^${releasedRef}`]);
       list = list.filter((c) => !equivalents.has(c.hash) && !seen.has(c.hash));
       for (const c of list) seen.add(c.hash);
       inProgress.push({ stage: stage.name, commits: list });
     }
   } else {
-    let list = logCommits(repo, [...sinceArgs, '--no-merges', '--all', `^${releasedRef}`]);
+    let list = readLog([...sinceArgs, '--no-merges', '--all', `^${releasedRef}`]);
     list = list.filter((c) => !seen.has(c.hash));
     inProgress.push({ stage: null, commits: list });
   }
 
-  let meEmail = null;
+  const authorList = (Array.isArray(authors) && authors.length ? authors : config.authors) || [];
+  let meEmails = null;
   if (scope === 'me') {
-    meEmail = (git(repo, ['config', 'user.email'], { allowFail: true }) || '').trim().toLowerCase();
-    if (!meEmail) throw new Error('--scope me needs git config user.email');
+    const emails = authorList.length ? authorList : [(git(repo, ['config', 'user.email'], { allowFail: true }) || '').trim()];
+    meEmails = new Set(emails.map((e) => String(e).trim().toLowerCase()).filter(Boolean));
+    if (!meEmails.size) throw new Error('--scope me needs git config user.email or config.authors');
   }
   const ignorePatterns = (config.ignore || []).map(globToRegex);
 
@@ -228,7 +246,7 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
         else noise = true;
       }
     }
-    const outOfScope = scope === 'me' && (commit.authorEmail || '').toLowerCase() !== meEmail;
+    const outOfScope = scope === 'me' && !meEmails.has((commit.authorEmail || '').toLowerCase());
     return { ...commit, files, topic, ...(displaySubject ? { displaySubject } : {}), ...(innerSubjects ? { innerSubjects } : {}), filtered: noise || outOfScope, filterReason: noise ? 'noise' : outOfScope ? 'other-author' : null };
   };
   const decoratedShipped = shipped.map(decorate);
@@ -258,31 +276,80 @@ export function labelsFor(lang) { return lang && lang.toLowerCase().startsWith('
 
 function bullet(c) { return `${c.topic ? `**${c.topic}**: ` : ''}${c.displaySubject || c.subject}`; }
 
+function renderCommitList(commits, t, byAuthor) {
+  if (!commits.length) return [`- ${t.none}`];
+  if (!byAuthor) return commits.map((c) => `- ${bullet(c)}`);
+  const groups = new Map();
+  for (const c of commits) {
+    const key = c.authorName || c.authorEmail || '?';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  const out = [];
+  for (const [name, list] of groups) {
+    out.push(`**${name}**`, ...list.map((c) => `- ${bullet(c)}`));
+  }
+  return out;
+}
+
 export function renderMarkdown(digest, { byAuthor = false } = {}) {
   const t = labelsFor(digest.lang);
   const lines = [`# ${t.title}｜${digest.range.label}`, ''];
 
-  const renderList = (commits) => {
-    if (!commits.length) return [`- ${t.none}`];
-    if (!byAuthor) return commits.map((c) => `- ${bullet(c)}`);
-    const groups = new Map();
-    for (const c of commits) {
-      const key = c.authorName || c.authorEmail || '?';
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(c);
-    }
-    const out = [];
-    for (const [name, list] of groups) {
-      out.push(`**${name}**`, ...list.map((c) => `- ${bullet(c)}`));
-    }
-    return out;
-  };
-
-  lines.push(`## ${t.shipped}`, ...renderList(digest.shipped), '');
+  lines.push(`## ${t.shipped}`, ...renderCommitList(digest.shipped, t, byAuthor), '');
   lines.push(`## ${t.inProgress}`);
   for (const stage of digest.inProgress) {
     if (stage.stage) lines.push(`### ${stage.stage}`);
-    lines.push(...renderList(stage.commits), '');
+    lines.push(...renderCommitList(stage.commits, t, byAuthor), '');
+  }
+  return lines.join('\n').trimEnd() + '\n';
+}
+
+export function repoNameOf(repoPath) {
+  return path.basename(path.resolve(repoPath));
+}
+
+export function collectMultiDigest({ repos, range, lang, scope, authors }) {
+  const digests = repos.map((entry) => {
+    const digest = collectDigest({ repo: entry.path, config: entry.config, range, lang, scope, authors });
+    return { ...digest, name: entry.name || repoNameOf(entry.path) };
+  });
+  const shipped = [];
+  const inProgress = [];
+  let filteredCount = 0;
+  for (const digest of digests) {
+    shipped.push(...digest.shipped.map((c) => ({ ...c, repo: digest.name })));
+    for (const stage of digest.inProgress) {
+      inProgress.push({ repo: digest.name, stage: stage.stage, commits: stage.commits.map((c) => ({ ...c, repo: digest.name })) });
+    }
+    filteredCount += digest.filteredCount;
+  }
+  return {
+    version: VERSION,
+    lang,
+    scope,
+    range: { from: range.from.toISOString(), to: range.to.toISOString(), label: range.label },
+    repos: digests,
+    shipped,
+    inProgress,
+    filteredCount,
+  };
+}
+
+export function renderMarkdownMulti(digests, { byAuthor = false } = {}) {
+  const first = digests[0];
+  const t = labelsFor(first.lang);
+  const lines = [`# ${t.title}｜${first.range.label}`, ''];
+  lines.push(`## ${t.shipped}`);
+  for (const digest of digests) {
+    lines.push(`### ${digest.name}`, ...renderCommitList(digest.shipped, t, byAuthor), '');
+  }
+  lines.push(`## ${t.inProgress}`);
+  for (const digest of digests) {
+    for (const stage of digest.inProgress) {
+      lines.push(`### ${digest.name}${stage.stage ? ` · ${stage.stage}` : ''}`);
+      lines.push(...renderCommitList(stage.commits, t, byAuthor), '');
+    }
   }
   return lines.join('\n').trimEnd() + '\n';
 }

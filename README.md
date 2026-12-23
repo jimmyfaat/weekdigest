@@ -35,15 +35,32 @@ node bin/weekdigest.mjs --week --format json
 --since <N>d | <N>w        From N days/weeks ago until now
 --from YYYY-MM-DD [--to YYYY-MM-DD]
 --tz <IANA zone>           Time zone for dates (default: system time zone)
---scope me|team            me = only your git user.email commits; team = everyone (default)
+--scope me|team            me = only your commits (git user.email, or --author/config authors);
+                           team = everyone (default)
+--author <email>           Email to count as you with --scope me (repeatable)
 --by-author                Group bullets by author
+--date-field commit|author Filter by committer date (default) or author date
 --lang zh|en               Output language (default: en or config.lang)
 --format md|json           Output format (default: md)
 --ai                       Rewrite with an OpenAI-compatible endpoint
 --model <name>             Model for --ai
---repo <path>              Repository path (default: current directory)
+--repo <path>              Repository path (default: current directory); repeat for multiple repos
 --config <file>            Config file (default: .weekdigest.json in repo root)
 ```
+
+### Multiple repos
+
+Pass `--repo` more than once, or list them in the config, and weekdigest merges everything into one digest, grouped per repo:
+
+```bash
+node bin/weekdigest.mjs --week --repo ~/code/api --repo ~/code/web
+```
+
+```json
+{ "repos": ["../api", "../web"] }
+```
+
+Paths in `repos` are relative to the config file. Each repo still reads its own `.weekdigest.json` (unless `--config` is given, which applies to all). In markdown, each repo gets a `### <repo-name>` subheading; with `--format json` the digest has `repos: [...]` plus the merged `shipped` / `inProgress` lists (each commit tagged with `repo`).
 
 ### AI mode
 
@@ -68,7 +85,10 @@ The model only sees the collected facts (subjects, topics, file paths, authors) 
   "ignore": ["vendor/**"],
   "lang": "en",
   "scope": "team",
-  "noise": true
+  "noise": true,
+  "authors": ["me@work.com", "me@personal.com"],
+  "dateField": "commit",
+  "repos": []
 }
 ```
 
@@ -77,6 +97,9 @@ The model only sees the collected facts (subjects, topics, file paths, authors) 
 - `firstParent` — count shipped commits with `git log --first-parent` (a merge represents the merged feature; avoids double counting). Useful for merge-based flows.
 - `ignore` — glob patterns to skip.
 - `noise` — filter out merge commits (unless `firstParent`), version bumps, bot authors (default `true`).
+- `authors` — emails that count as you with `--scope me`. Empty = `git config user.email`. Use this when you commit under more than one address (work / personal / GitHub noreply).
+- `dateField` — `commit` (default) filters by committer date, the way `git log --since` works. `author` filters by author date instead — useful when commits were rebased or cherry-picked into the week and you care when the work was written.
+- `repos` — repos to combine (relative to this config file). See [Multiple repos](#multiple-repos).
 
 Cherry-picked commits are matched by patch-id (`git cherry`), so the same change doesn't show up twice.
 
@@ -136,7 +159,7 @@ With `--by-author`:
 
 ## Spec / roadmap
 
-See [`docs/SPEC.md`](docs/SPEC.md). Planned: source adapters (GitHub, Jira, Monday, Google Sheets), multi-repo, GitHub Action, presets.
+See [`docs/SPEC.md`](docs/SPEC.md). Planned: source adapters (GitHub, Jira, Monday, Google Sheets), GitHub Action, presets.
 
 ## License
 
@@ -172,7 +195,11 @@ node bin/weekdigest.mjs --week --format json
 
 ### 選項
 
-見上面英文部分（--week / --since / --from --to / --tz / --scope / --by-author / --lang / --format / --ai / --repo / --config）。時間預設跟系統時區；`--tz Asia/Hong_Kong` 可指定。
+見上面英文部分（--week / --since / --from --to / --tz / --scope / --author / --by-author / --date-field / --lang / --format / --ai / --repo / --config）。時間預設跟系統時區；`--tz Asia/Hong_Kong` 可指定。
+
+### 多個 repo
+
+`--repo` 可以俾多次，或者在 config 寫 `"repos": ["../api", "../web"]`（相對 config 檔）。會合併成一份 digest，每個 repo 一個 `### <repo 名>` 小標題；`--format json` 會有 `repos: [...]` 同 merged 嘅 `shipped` / `inProgress`（每條 commit 有 `repo` 欄）。
 
 ### AI 模式
 
@@ -188,7 +215,10 @@ node bin/weekdigest.mjs --week --format json
   "ignore": ["vendor/**"],
   "lang": "en",
   "scope": "team",
-  "noise": true
+  "noise": true,
+  "authors": ["me@work.com", "me@personal.com"],
+  "dateField": "commit",
+  "repos": []
 }
 ```
 
@@ -196,6 +226,9 @@ node bin/weekdigest.mjs --week --format json
 - `stages` — 環境 branch（顯示「進行中」，由高至低）。留空 = 除 released 以外所有 branch。
 - `firstParent` — 用 `git log --first-parent` 計 shipped（merge 用 merge 點代表，唔重複計 feature 內 commits）。
 - `ignore` — glob 排除。`noise` — 過濾 merge／version bump／bot（default true）。
+- `authors` — `--scope me` 當你係邊個 email（留空就用 `git config user.email`）；多過一個 email 就列晒出嚟。
+- `dateField` — `commit`（default，跟 `git log --since` 用 committer date）；`author` 用 author date 計——適合 rebase／cherry-pick 過嘅 commit。
+- `repos` — 要合併嘅 repo（相對 config 檔）。
 
 cherry-pick 用 patch-id（`git cherry`）對，同一改動唔會計兩次。
 

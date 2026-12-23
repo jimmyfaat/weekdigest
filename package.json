@@ -1,12 +1,17 @@
 {
   "name": "weekdigest",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn last week's git activity into a short, human-readable weekly digest.",
   "type": "module",
   "bin": { "weekdigest": "bin/weekdigest.mjs" },
   "exports": "./src/weekdigest.mjs",
   "engines": { "node": ">=18" },
   "scripts": { "test": "node --test" },
+  "keywords": ["git", "weekly", "digest", "changelog", "standup", "report", "cli"],
+  "author": "jimmyfaat",
   "license": "MIT",
+  "homepage": "https://github.com/jimmyfaat/weekdigest#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/jimmyfaat/weekdigest.git" },
+  "bugs": { "url": "https://github.com/jimmyfaat/weekdigest/issues" },
   "files": ["bin", "src", "README.md", "docs"]
 }
