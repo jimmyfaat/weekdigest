@@ -108,7 +108,7 @@ The model only sees the collected facts (subjects, topics, file paths, authors) 
 - `sections` — which sections to print and in what order: `shipped`, `inProgress` (default both).
 - `labels` — override any heading text: `title`, `shipped`, `inProgress`, `none`. Handy for a company report title (e.g. `"title": "週報"`).
 
-Cherry-picked commits are matched by patch-id (`git cherry`), against the released branch and every higher stage — a cherry-pick from `dev` into `pre` shows only under `pre`, and the same change doesn't show up twice.
+Cherry-picked commits are matched by patch-id against the released branch and every higher stage, plus the commits shipped in the range (so a copy is still caught when the stage merged the released branch). A cherry-pick from `dev` into `pre` shows only under `pre`, and the same change doesn't show up twice. Note that a cherry-pick resolved with a conflict has a different diff and different patch-id, so it is treated as new work.
 
 Topics come from the conventional-commit scope (`feat(auth): …`) or the first meaningful folder in the file paths. If one topic covers most commits (e.g. every file lives under `coreModule/`), weekdigest steps one folder deeper; if the deeper paths still don't distinguish anything, topics are dropped instead of printing a useless label.
 
@@ -246,7 +246,7 @@ node bin/weekdigest.mjs --week --format json
 - `repos` — 要合併嘅 repo（相對 config 檔）。
 - `sections` — 出邊幾個 section、次序（default `["shipped","inProgress"]`）。`labels` — 改標題文字（`title`、`shipped`、`inProgress`、`none`）。
 
-cherry-pick 用 patch-id（`git cherry`）對（對 released 同每個更高 stage），同一改動唔會計兩次 —— `dev` cherry-pick 上 `pre` 嘅只會出在 `pre`。
+cherry-pick 用 patch-id 對（對 released、每個更高 stage、同埋 in-range 已推出嘅 commit），同一改動唔會計兩次 —— `dev` cherry-pick 上 `pre` 嘅只會出在 `pre`；stage 甚至 merge 咗 released 都捉得到。注意：因為 conflict 而要改內容嘅 cherry-pick，diff 唔同、patch-id 唔同，會當新工作。
 
 Topic 取自 conventional commit 的 scope（`feat(auth): …`）或路徑第一個有意義的 folder；如果一個 topic 蓋住大部分 commits（例如全部在 `coreModule/` 下），會再落一層 folder；落完都分唔開就索性唔標 topic，唔會印個冇用嘅標籤。
 

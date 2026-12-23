@@ -132,6 +132,30 @@ function cherryEquivalents(repo, upstream, head) {
   return equivalents;
 }
 
+// Patch-ids for a list of commits: same change ⇒ same id, whatever the hash,
+// author date or conflict resolution around it. Returns Map<sha, patchId>.
+// Merge commits and empty commits have no diff, so they get no entry.
+export function patchIds(repo, hashes) {
+  const ids = new Map();
+  if (!hashes.length) return ids;
+  let out;
+  try {
+    out = execFileSync('sh', ['-c', 'git -C "$1" diff-tree --stdin -p | git patch-id --stable', 'sh', repo], {
+      encoding: 'utf8',
+      input: hashes.join('\n') + '\n',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch {
+    return ids;
+  }
+  for (const line of out.split('\n')) {
+    const [id, sha] = line.trim().split(/\s+/);
+    if (id && sha) ids.set(sha, id);
+  }
+  return ids;
+}
+
 function globToRegex(glob) {
   let out = '^';
   for (let i = 0; i < glob.length; i++) {
@@ -263,25 +287,38 @@ export function collectDigest({ repo, config, range, lang, scope = config.scope 
 
   const stageRefs = (config.stages || []).map((name) => ({ name, ref: resolveRef(repo, name) })).filter((stage) => stage.ref);
   const seen = new Set(shipped.map((c) => c.hash));
+  const seenPatches = new Set(patchIds(repo, shipped.map((c) => c.hash)).values());
+  // A stage may hold a cherry-pick of work already shipped or on a higher
+  // stage. `git cherry` catches copies of anything ever shipped; patch-ids
+  // against the in-range shipped commits catch the rest (e.g. when the stage
+  // merged the released branch, so `git cherry` no longer sees the copy).
+  const stageCheckpoints = [releasedRef];
+  const dedupe = (list, ref) => {
+    const equivalents = new Set();
+    if (ref) {
+      for (const checkpoint of stageCheckpoints) {
+        for (const sha of cherryEquivalents(repo, checkpoint, ref)) equivalents.add(sha);
+      }
+    }
+    const ids = patchIds(repo, list.map((c) => c.hash));
+    const kept = list.filter((c) => {
+      if (seen.has(c.hash) || equivalents.has(c.hash)) return false;
+      const id = ids.get(c.hash);
+      return !(id && seenPatches.has(id));
+    });
+    for (const c of kept) seen.add(c.hash);
+    for (const id of ids.values()) seenPatches.add(id);
+    return kept;
+  };
   const inProgress = [];
   if (stageRefs.length) {
-    // A stage may receive cherry-picks from the stage above it, so match
-    // patch-ids against released and every higher stage, not just released.
-    const checkpoints = [releasedRef];
     for (const stage of stageRefs) {
-      const equivalents = new Set();
-      for (const checkpoint of checkpoints) {
-        for (const sha of cherryEquivalents(repo, checkpoint, stage.ref)) equivalents.add(sha);
-      }
-      let list = readLog([...sinceArgs, '--no-merges', stage.ref, `^${releasedRef}`]);
-      list = list.filter((c) => !equivalents.has(c.hash) && !seen.has(c.hash));
-      for (const c of list) seen.add(c.hash);
+      const list = dedupe(readLog([...sinceArgs, '--no-merges', stage.ref, `^${releasedRef}`]), stage.ref);
       inProgress.push({ stage: stage.name, commits: list });
-      checkpoints.push(stage.ref);
+      stageCheckpoints.push(stage.ref);
     }
   } else {
-    let list = readLog([...sinceArgs, '--no-merges', '--all', `^${releasedRef}`]);
-    list = list.filter((c) => !seen.has(c.hash));
+    const list = dedupe(readLog([...sinceArgs, '--no-merges', '--all', `^${releasedRef}`]));
     inProgress.push({ stage: null, commits: list });
   }
 

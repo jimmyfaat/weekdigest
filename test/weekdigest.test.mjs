@@ -237,3 +237,19 @@ test('cherry-picks are deduped across stages, not only against released', () => 
   const digest = collectDigest({ repo: dir, config: { ...loadConfig(dir), released: ['main'], stages: ['pre', 'dev'] }, range, lang: 'en' });
   assert.deepEqual(digest.inProgress.map((s) => [s.stage, s.commits.map((c) => c.subject)]), [['pre', ['feat(auth): login']], ['dev', []]]);
 });
+
+test('drops a stage cherry-pick of shipped work even after the stage merged the released branch', () => {
+  const { dir, git, commit } = makeRepo();
+  commit('base.txt', 'base', 'feat: base', '2026-12-14T10:00:00+08:00');
+  git(['checkout', '-q', '-b', 'dev']);
+  commit('feature.txt', 'f', 'feat(auth): login', '2026-12-15T10:00:00+08:00');
+  const devSha = git(['rev-parse', 'HEAD']).trim();
+  git(['checkout', '-q', 'main']);
+  git(['cherry-pick', devSha], { GIT_COMMITTER_DATE: '2026-12-16T10:00:00+08:00', GIT_AUTHOR_DATE: '2026-12-15T10:00:00+08:00' });
+  git(['checkout', '-q', 'dev']);
+  git(['merge', '-q', '--no-edit', 'main'], { GIT_COMMITTER_DATE: '2026-12-17T10:00:00+08:00', GIT_AUTHOR_DATE: '2026-12-17T10:00:00+08:00' });
+  const range = resolveRange({ from: '2026-12-14', to: '2026-12-20' }, 'Asia/Hong_Kong');
+  const digest = collectDigest({ repo: dir, config: { ...loadConfig(dir), released: ['main'], stages: ['dev'] }, range, lang: 'en' });
+  assert.deepEqual(digest.shipped.map((c) => c.subject), ['feat(auth): login', 'feat: base']);
+  assert.deepEqual(digest.inProgress[0].commits, []);
+});
